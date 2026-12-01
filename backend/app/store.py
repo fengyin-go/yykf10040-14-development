@@ -6,15 +6,28 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+from typing import Any, Iterator
 
 from app.seed import SEED_ROWS
+
+
+class _Txn:
+    """一次写事务内各模块的内存快照；提交时统一写回。"""
+
+    __slots__ = ("db", "records")
+
+    def __init__(self, db: sqlite3.Connection, records: dict[str, list[dict[str, Any]]]):
+        self.db = db
+        self.records = records
 
 
 class Store:
     def __init__(self):
         self.path = Path(os.environ.get("WORKBENCH_DB", "runtime/workbench.sqlite3"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.active = ContextVar("workbench_transaction", default=None)
+        self.active: ContextVar[_Txn | None] = ContextVar(
+            "workbench_transaction", default=None
+        )
         with closing(self.connect()) as db, db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS modules (name TEXT PRIMARY KEY, records TEXT NOT NULL)"
@@ -31,19 +44,44 @@ class Store:
         return sqlite3.connect(self.path, timeout=10)
 
     @contextmanager
-    def edit(self, module):
-        with closing(self.connect()) as db, db:
+    def edit(self, module: str) -> Iterator[list[dict[str, Any]]]:
+        """单模块写事务（兼容原有服务骨架）。"""
+        with self.transaction([module]) as snapshots:
+            yield snapshots[module]
+
+    @contextmanager
+    def transaction(
+        self, modules: list[str] | tuple[str, ...]
+    ) -> Iterator[dict[str, list[dict[str, Any]]]]:
+        """跨模块原子写事务。
+
+        事务内 ``store.rows(module)`` 对已加载模块返回同一份内存列表（直接修改即生效），
+        对未加载模块走当前事务连接读取；正常退出时把所有加载模块统一写回并提交，
+        异常时整体回滚。
+        """
+        names = list(dict.fromkeys(modules))
+        db = self.connect()
+        token = None
+        try:
             db.execute("BEGIN IMMEDIATE")
-            records = self.read(db, module)
-            token = self.active.set((db, module, records))
+            snapshots = {name: self.read(db, name) for name in names}
+            token = self.active.set(_Txn(db, snapshots))
             try:
-                yield
-                db.execute(
-                    "UPDATE modules SET records=? WHERE name=?",
-                    (json.dumps(records, ensure_ascii=False), module),
-                )
-            finally:
+                yield snapshots
+            except BaseException:
+                db.rollback()
+                raise
+            else:
+                for name, rows in snapshots.items():
+                    db.execute(
+                        "UPDATE modules SET records=? WHERE name=?",
+                        (json.dumps(rows, ensure_ascii=False), name),
+                    )
+                db.commit()
+        finally:
+            if token is not None:
                 self.active.reset(token)
+            db.close()
 
     @staticmethod
     def read(db, module):
@@ -56,10 +94,11 @@ class Store:
         return sorted(SEED_ROWS)
 
     def rows(self, module):
-        active = self.active.get()
-        if active:
-            db, current, records = active
-            return records if module == current else self.read(db, module)
+        txn = self.active.get()
+        if txn is not None:
+            if module in txn.records:
+                return txn.records[module]
+            return self.read(txn.db, module)
         with closing(self.connect()) as db:
             return self.read(db, module)
 

@@ -1,6 +1,5 @@
-"""业务路由汇总：所有模块共用一套资源路由，由领域服务完成分派。"""
-from __future__ import annotations
+"""业务路由汇总：批次派单专用路由在前，统一资源路由按模块 key 分派到领域服务。"""
+from app.routers import dispatch, resource
 
-from app.routers import resource
-
-ROUTERS = [resource]
+# 专用路由必须先于 /api/{module}/{entry_id} 注册，避免 /api/dispatch/... 被动态资源路由吞掉。
+ROUTERS = [dispatch, resource]

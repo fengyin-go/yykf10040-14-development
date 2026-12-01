@@ -1,9 +1,14 @@
-"""整改记录领域服务：整改确认前检查关联工序是否已验收，复核结果追踪整改闭环。"""
+"""整改记录领域服务：整改确认前检查关联工序是否已验收，复核结果追踪整改闭环。
+
+批次派单产生的整改单走「接单 → 完成整改 → 记录复核 → 结清/改派」生命周期，
+跨模块规则统一委托 ``app.services.dispatch``；原有逐笔登记与「确认整改」校验保持不变。
+"""
 from __future__ import annotations
 
 from typing import Any
 
 from app.services.base import BaseModuleService
+from app.services.dispatch import dispatch_service
 from app.store import store
 
 
@@ -16,6 +21,15 @@ class RectifyService(BaseModuleService):
     STATUS_ORDER = ["草稿", "待确认", "已确认", "已撤回"]
     ACTION_RULES = {"确认整改": "已确认", "提交确认": "待确认", "撤回记录": "已撤回"}
     NEGATIVE_ACTIONS = ["撤回记录"]
+
+    BATCH_ACTIONS = {"接单", "完成整改", "提交整改", "整改完成", "记录复核", "复核", "改派", "结清"}
+
+    def run_action(
+        self, entry_id: int, action: str, payload: Any | None = None
+    ) -> tuple[dict[str, Any] | None, str]:
+        if action in self.BATCH_ACTIONS:
+            return dispatch_service.handle_order_action(entry_id, action, payload)
+        return super().run_action(entry_id, action, payload)
 
     def linked_inspections(self, rectify_item: str) -> list[dict[str, Any]]:
         """查找与该整改事项关联的已验收工序。"""

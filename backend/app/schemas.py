@@ -29,3 +29,12 @@ class EntryPayload(BaseModel):
 class ActionPayload(BaseModel):
     action: str
     remark: str | None = None
+    # 批次派单生命周期动作的可选业务参数（通用动作接口与专用派单接口共用一套语义）。
+    team: str | None = None
+    result: str | None = None
+    reviewer: str | None = None
+    operator: str | None = None
+    shift: str | None = None
+    note: str | None = None
+    at: str | None = None
+    extra: dict[str, Any] = Field(default_factory=dict)
